@@ -32,6 +32,62 @@ python run.py serve --db data/demo.db --host 127.0.0.1 --port 8000
 python -m unittest discover -s tests -v
 ```
 
+## 承保账房：连带保管事故赔付（第 7 块）
+
+同一叠券在甲、乙两本交接账里出现，两家签的是**同一份连带保管约定**。承保账房是与券台账**相互独立**的模块（独立的 `ins_*` 表），自己掌握承保范围、合格受偿人和实际保证金余额；它只读取券侧的**公开**保管/来历事实（回执、交接单、更正、公开票号状态），**从不接收、存储或回显任何暗码或暗码指纹**。给账房的材料只引用公共批次号（如 `LOT-INCIDENT`）、结算单与回执 ID。
+
+### 两种只能二选一的结算服务
+
+一个账房通过 `select_settlement_service` 选定且只能选定一种；每张划款凭据都记录所选服务代码、决策规则和证据，可从凭据反查为什么选它：
+
+| 服务代码 | 第 2 格（责任分不清） | 第 3 格（历史收货材料补齐、可归责） |
+| --- | --- | --- |
+| `common_guarantee_first`（共同担保先行） | 有正式损失证明的到柜急单**先于**维修，从共同担保金垫付；保留对责任方的**追偿债权**；共同担保不足时维修依法**记欠** | 责任方单独保证金补足共同担保（追偿落地），补足后再清偿维修欠款 |
+| `responsible_deposit_first`（责任保证金先行） | 未归责的损失申请**留办**（`pending_attribution`），不垫付、错过当日上午采购则记 `missed`；只许共同担保支付的已核准维修仍从共同担保支付 | 直接从责任方自己的保证金赔付，未归责申请再处理 |
+
+两种服务最终经济结果一致：1000 元损失落在责任方，500 元维修由共同担保承担。
+
+### 三格演练的固定事实
+
+- 共同担保金开户 1000 元；甲、乙单独保证金各 2000 元（足额）。
+- 同一笔**已确认损失的 1000 元索赔**，合格受偿人在第 2 格持正式损失证明到柜，当日上午有一次实际补发采购（转款晚了就错过）。
+- 同格另有一笔**已核准、只许共同担保支付**的 500 元应急维修，可依法记欠；合同规定**有正式损失证明且能按所选制度结算的到柜索赔先于该维修**。
+- 第 3 格两家都补来真实历史收货材料，按**更正后的收货链 + 损失时点**确定甲为责任方。
+
+### 关键不变量
+
+- **不重复赔付**：`ins_disbursements` 对 `(claim_id, slot_no)` 有唯一约束，加上按索赔整体的判重；重复提交（同 `claim_ref` 幂等返回）或重开软件再跑都不会再赔一笔。
+- **已兑付福利不能借事故重领**：对已 `redeemed` 的公开票号提交索赔会被拒（409），柜台原账福利保留。
+- **模拟资金账恒等**：`ACCT-SIM-FUND` 余额始终等于共同担保 + 各单独保证金的可用余额之和。
+- **每格可查**：`slot_report(slot)` 给出该格的实际账户余额、采购凭证（`funded`/`missed`）、未付款项、划款凭据和该格结束时的索赔状态快照（不被后续格改写历史）。
+- **交割前重判**：验收变体把损失时点放到交割/柜台签收之前，重判后**只取消该申请人的受偿资格**（`denied`），即使账上有余额也不划款；维修受偿人与各方余额不受影响。
+
+### 账房 API / CLI
+
+```bash
+# 终端三格演练（默认共同担保先行）
+python -m coupon_demo office --db data/office.db \
+  --service common_guarantee_first
+# 责任保证金先行
+python -m coupon_demo office --db data/office.db \
+  --service responsible_deposit_first
+# 验收变体：损失时点放到交割前
+python -m coupon_demo office --db data/office.db --pre-delivery-loss
+```
+
+- `POST /api/office/settlement-service`：二选一选定结算服务（重复选择报冲突）。
+- `POST /api/office/contract`、`/api/office/parties`、`/api/office/fund`、`/api/office/coverage`、`/api/office/payees`：登记连带约定、各方保证金、模拟资金账、承保范围与合格受偿人。
+- `POST /api/office/claims`：提交索赔（引用公开票号/批次/回执；同 `claim_ref` 幂等）。
+- `POST /api/office/claims/{id}/investigation`：记录核查（`unattributed`/`attributed`/`claimant_ineligible`），自动比对损失时点与回执签收时间。
+- `POST /api/office/slots/{n}/process`：结算某一格（幂等，可安全重跑）。
+- `GET /api/office/slots/{n}`：该格余额、采购凭证、未付款项与凭据。
+- `GET /api/office/state`：账房完整状态（已脱敏，无暗码/指纹）。
+- `GET /api/office/receipts/{id}/custody`：同一回执**当前指向**、更正前证明的**历史交割**与交接/更正链。
+- `POST /api/office/demo/seed`：在券事故之上一键建账房并跑完三格（可传 `pre_delivery_loss`）。
+
+网页第 7 块“承保账房”面板可选择结算服务、一键三格演练并查看余额、索赔、划款凭据与债务。
+
+
 网页右上角可点 **“一键完整演练”**。印制结果会一次性显示几张演示暗码，用于模拟实物覆盖层；通用状态接口和页面不会返回顾客提交的暗码或暗码指纹。
 
 ## 业务结论：恢复后哪一叠能发到柜台？

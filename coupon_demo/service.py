@@ -163,12 +163,44 @@ class CouponService:
                 "backups",
                 "materials",
             ]
+            # Insurance claim-office tables, if this connection has been used
+            # to open an office, are reset too so a shared in-memory connection
+            # never leaks claim files between runs.
+            insurance_tables = [
+                "ins_audit_events",
+                "ins_slot_runs",
+                "ins_procurement_vouchers",
+                "ins_disbursements",
+                "ins_obligations",
+                "ins_investigations",
+                "ins_claims",
+                "ins_ledger_entries",
+                "ins_accounts",
+                "ins_payees",
+                "ins_coverage",
+                "ins_parties",
+                "ins_custody_contracts",
+                "ins_office_config",
+            ]
+            existing = {
+                r["name"]
+                for r in self.conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
             with self.conn:
                 for table in tables:
                     self.conn.execute(f"DELETE FROM {table}")
+                for table in insurance_tables:
+                    if table in existing:
+                        self.conn.execute(f"DELETE FROM {table}")
                 self.conn.execute(
                     "DELETE FROM sqlite_sequence WHERE name='audit_events'"
                 )
+                if "ins_audit_events" in existing:
+                    self.conn.execute(
+                        "DELETE FROM sqlite_sequence WHERE name='ins_audit_events'"
+                    )
 
     # ---------- material registration ----------
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
@@ -75,6 +76,65 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(redeemed["ok"])
         self.assertNotIn(codes["N-002"], json.dumps(redeemed, ensure_ascii=False))
+
+    def test_office_drill_api_pays_and_never_exposes_coupon_secrets(self) -> None:
+        self._post("/api/demo/seed", {"reset": True})
+        status, seeded = self._post(
+            "/api/office/demo/seed",
+            {"settlement_service_code": "common_guarantee_first"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(seeded["ok"])
+        slot2 = seeded["result"]["slot2"]
+        # One disbursement (the urgent 1000 claim) in slot 2.
+        self.assertEqual(len(slot2["disbursements"]), 1)
+        dsb = slot2["disbursements"][0]
+        self.assertEqual(dsb["decision_evidence"]["settlement_service_code"],
+                         "common_guarantee_first")
+
+        status, _ctype, raw = self._get("/api/office/state")
+        self.assertEqual(status, 200)
+        serialized = raw.decode("utf-8")
+        self.assertNotIn("secret_hash", serialized)
+        self.assertNotIn("SCR-", serialized)
+
+        # Re-running the slots never pays a second time (the seed drill had
+        # already run the full three slots).
+        before = json.loads(serialized)["state"]["disbursements"]
+        self._post("/api/office/slots/2/process", {})
+        self._post("/api/office/slots/3/process", {})
+        status, _ctype, raw2 = self._get("/api/office/state")
+        after = json.loads(raw2)["state"]["disbursements"]
+        self.assertEqual(len(after), len(before))
+        self.assertEqual(sum(d["amount"] for d in after), 1500)
+
+    def test_office_rejects_double_dip_on_honored_coupon(self) -> None:
+        self._post("/api/demo/seed", {"reset": True})
+        self._post("/api/office/demo/seed", {
+            "settlement_service_code": "responsible_deposit_first"
+        })
+        req = urllib.request.Request(
+            self.base + "/api/office/claims",
+            data=json.dumps({
+                "claim_ref": "CLM-WEB-DOUBLE",
+                "claim_kind": "counter_loss",
+                "payee_id": "PAYEE-COUNTER",
+                "coverage_id": "COV-INCIDENT-STACK",
+                "amount": 100,
+                "slot_no": 2,
+                "ticket_no": "A-RES-001",
+                "loss_evidence_confirmed": True,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("expected conflict for already-honored coupon")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 409)
+            payload = json.loads(exc.read())
+            self.assertFalse(payload["ok"])
 
 
 if __name__ == "__main__":

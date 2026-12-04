@@ -155,6 +155,31 @@
     <div id="stacks"></div>
   </section>
 
+  <section class="card">
+    <h2>7. 承保账房：连带保管事故赔付（独立保证金与受偿人）</h2>
+    <p class="small">账房只引用公共批次/结算单/回执与公开票号，不接收暗码或暗码指纹。一个账房只选定并交付一种结算服务。</p>
+    <div class="grid two">
+      <form id="officeSeedForm" class="form">
+        <label>结算服务
+          <select name="settlement_service_code">
+            <option value="common_guarantee_first">共同担保先行，定责后追偿（缺证可先赔急单）</option>
+            <option value="responsible_deposit_first">责任方保证金先行，未归责留办</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" name="pre_delivery" /> 验收变体：损失时点放到交割前（重判并取消受偿资格）</label>
+        <button class="primary" type="submit">基于当前事故建账房并跑三格演练</button>
+      </form>
+      <div class="form">
+        <div class="button-row">
+          <button id="officeReset">清空账房数据</button>
+          <button id="officeRefresh">刷新账房状态</button>
+        </div>
+        <p class="small">先点右上角“一键完整演练”生成事故与更正后的收货链，再建账房。</p>
+      </div>
+    </div>
+    <div id="officePanel"></div>
+  </section>
+
   <div class="grid two">
     <section class="card"><h2>柜台回执 / 交接单</h2><div id="receipts"></div><div id="handoffs"></div></section>
     <section class="card"><h2>兑换记录（无暗码）</h2><div id="redemptions"></div></section>

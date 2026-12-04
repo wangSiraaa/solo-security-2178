@@ -4,9 +4,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .scenario import build_full_correction_demo, happy_path, incident_setup
+from .insurance import ClaimOffice
+from .insurance.scenario import run_three_slot_drill
+from .insurance.service import COMMON_GUARANTEE_FIRST, RESPONSIBLE_DEPOSIT_FIRST
 from .service import CouponError, CouponService
 from .store import Store
 
@@ -73,6 +77,80 @@ def run_demo(db_path: str, *, reset: bool = True) -> int:
         service.close()
 
 
+def run_office_demo(
+    db_path: str,
+    *,
+    settlement_service: str,
+    reset: bool = True,
+    pre_delivery_loss: bool = False,
+) -> int:
+    """Run the coupon incident plus the three-slot claim-office drill."""
+    if db_path != ":memory:" and reset and Path(db_path).exists():
+        Path(db_path).unlink()
+    store = Store(db_path)
+    service = CouponService(store=store)
+    try:
+        build_full_correction_demo(service)
+        office = ClaimOffice(service.conn, coupon_service=service)
+        if reset:
+            office.reset_office()
+
+        receipt = service.conn.execute(
+            "SELECT receipt_id, received_at FROM counter_receipts "
+            "WHERE original_stack_id='STACK-A-RESERVED' ORDER BY rowid LIMIT 1"
+        ).fetchone()
+        received_at = datetime.fromisoformat(receipt["received_at"])
+        if pre_delivery_loss:
+            # Acceptance variant: place the loss strictly before the delivery
+            # / counter receipt so the corrected chain re-adjudicates it.
+            loss_at = (received_at - timedelta(hours=3)).isoformat(timespec="seconds")
+        else:
+            loss_at = (received_at + timedelta(hours=6)).isoformat(timespec="seconds")
+        deadline = (received_at + timedelta(days=1, hours=2)).isoformat(timespec="seconds")
+
+        result = run_three_slot_drill(
+            office,
+            settlement_service=settlement_service,
+            receipt_id=receipt["receipt_id"],
+            loss_occurred_at=loss_at,
+            morning_deadline=deadline,
+            selection_reason="CLI 演练选定该结算服务；每张划款凭据可回溯选择证据",
+        )
+
+        def balances(report: dict) -> str:
+            return ", ".join(
+                f"{a['account_id']}={a['balance']}" for a in report["accounts"]
+            )
+
+        print("=" * 78)
+        print("承保账房事故赔付三格演练")
+        print("=" * 78)
+        print(f"选定结算服务: {settlement_service}")
+        print(f"  {result['setup']['settlement_service']['settlement_service_name']}")
+        print(f"损失时点: {loss_at}（交割前变体={pre_delivery_loss}）")
+        for slot_no in (2, 3):
+            report = result[f"slot{slot_no}"]
+            print(f"\n[第 {slot_no} 格] 账户余额: {balances(report)}")
+            for d in report["disbursements"]:
+                ev = d["decision_evidence"]
+                print(
+                    f"  划款 {d['payment_ref']}: {d['amount']} 元 "
+                    f"<- {d['funding_kind']}（规则 {ev.get('rule')}）"
+                )
+            for v in report["procurement_vouchers"]:
+                print(f"  采购凭证 {v['voucher_id']}: {v['state']}")
+            for o in report["unpaid_obligations"]:
+                print(f"  仍待落实: {o['kind']} {o['amount']} 元（{o['status']}）")
+            for c in report["claims"]:
+                snap = report["claim_statuses_at_slot"][c["claim_id"]]
+                print(f"  索赔 {c['claim_ref']}: 本格状态={snap}")
+        print("\n账房状态与全部凭据可用 GET /api/office/state 查看（无暗码/指纹）。")
+        print(f"数据已持久化: {db_path}")
+        return 0
+    finally:
+        service.close()
+
+
 def run_serve(db_path: str, host: str, port: int) -> int:
     from .web import create_server
 
@@ -102,6 +180,21 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--db", default="data/demo.db")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+
+    office = sub.add_parser("office", help="run the claim-office three-slot drill")
+    office.add_argument("--db", default="data/office.db")
+    office.add_argument(
+        "--service",
+        choices=[COMMON_GUARANTEE_FIRST, RESPONSIBLE_DEPOSIT_FIRST],
+        default=COMMON_GUARANTEE_FIRST,
+        help="选择并只交付一种结算服务",
+    )
+    office.add_argument(
+        "--pre-delivery-loss",
+        action="store_true",
+        help="验收变体：把损失时点放到交割/柜台签收之前重判责任",
+    )
+    office.add_argument("--no-reset", action="store_true")
     return parser
 
 
@@ -109,6 +202,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "demo":
         return run_demo(args.db, reset=not args.no_reset)
+    if args.command == "office":
+        return run_office_demo(
+            args.db,
+            settlement_service=args.service,
+            reset=not args.no_reset,
+            pre_delivery_loss=args.pre_delivery_loss,
+        )
     if args.command == "serve":
         return run_serve(args.db, args.host, args.port)
 

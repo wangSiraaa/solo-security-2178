@@ -359,6 +359,74 @@ $("#seedDemo").addEventListener("click", async () => {
 $("#refresh").addEventListener("click", refresh);
 $("#hideManifest").addEventListener("click", () => $("#manifestPanel").classList.add("hidden"));
 
+// ---------- underwriting claim office ----------
+
+async function refreshOffice() {
+  const resp = await fetch("/api/office/state");
+  const data = await resp.json();
+  if (!data.ok) throw new Error(data.message || "office state failed");
+  renderOffice(data.state);
+}
+
+function renderOffice(state) {
+  const panel = $("#officePanel");
+  if (!state.settlement_service) {
+    panel.innerHTML = `<p class="small">账房尚未选择结算服务，也没有索赔。</p>`;
+    return;
+  }
+  const svc = state.settlement_service;
+  const accounts = state.accounts.map((a) => `
+    <tr><td>${esc(a.account_id)}</td><td>${esc(a.account_kind)}</td>
+    <td>${a.balance}</td></tr>`).join("");
+  const claims = state.claims.map((c) => `
+    <tr><td>${esc(c.claim_ref)}</td><td>${esc(c.claim_kind)}</td>
+    <td>${c.amount}</td><td>${statusBadge(c.status)}</td>
+    <td>${esc(c.responsible_party_id || "未归责")}</td>
+    <td class="small">${esc(c.denial_reason || "")}</td></tr>`).join("");
+  const dsb = state.disbursements.map((d) => `
+    <tr><td class="small">${esc(d.payment_ref)}</td><td>${d.amount}</td>
+    <td>${esc(d.funding_kind)}</td>
+    <td class="small">${esc(d.decision_evidence?.rule || "")}</td>
+    <td class="small">${esc(d.settlement_service_code)}</td></tr>`).join("");
+  const obligations = state.obligations.map((o) => `
+    <tr><td class="small">${esc(o.obligation_id)}</td><td>${esc(o.kind)}</td>
+    <td>${o.amount}</td><td>${statusBadge(o.status, o.status === "settled" ? "ok" : "hold")}</td>
+    <td>${esc(o.responsible_party_id || "")}</td></tr>`).join("");
+  panel.innerHTML = `
+    <p><b>结算服务：</b>${esc(svc.settlement_service_code)} — ${esc(svc.settlement_service_name)}</p>
+    <p class="small">选择理由：${esc(svc.selection_reason)}</p>
+    <h3 class="small">保证金 / 模拟资金账余额</h3>
+    <table><thead><tr><th>账户</th><th>类型</th><th>余额</th></tr></thead><tbody>${accounts}</tbody></table>
+    <h3 class="small">索赔与归责</h3>
+    <table><thead><tr><th>索赔</th><th>类型</th><th>金额</th><th>状态</th><th>责任方</th><th>拒办理由</th></tr></thead><tbody>${claims}</tbody></table>
+    <h3 class="small">实际划款凭据（可回溯所选服务与规则）</h3>
+    <table><thead><tr><th>凭据</th><th>金额</th><th>资金来源</th><th>决策规则</th><th>结算服务</th></tr></thead><tbody>${dsb}</tbody></table>
+    <h3 class="small">待落实 / 已落实债务</h3>
+    <table><thead><tr><th>债务</th><th>类型</th><th>金额</th><th>状态</th><th>责任方</th></tr></thead><tbody>${obligations}</tbody></table>`;
+}
+
+$("#officeSeedForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = collectForm(e.currentTarget);
+  const preDelivery = body.pre_delivery === true;
+  delete body.pre_delivery;
+  try {
+    const result = await api("/api/office/demo/seed", {
+      ...body,
+      pre_delivery_loss: preDelivery,
+    });
+    showApiResult(result);
+    await refreshOffice();
+  } catch (err) { showError(err); }
+});
+
+$("#officeReset").addEventListener("click", async () => {
+  try { await api("/api/office/reset", {}); await refreshOffice(); }
+  catch (err) { showError(err); }
+});
+$("#officeRefresh").addEventListener("click", () => refreshOffice().catch(showError));
+refreshOffice().catch(() => {});
+
 async function quickAction(action) {
   try {
     let result;
